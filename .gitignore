@@ -1,0 +1,6 @@
+*.log
+*.bak
+*.zip
+wallet*/
+.env
+connections.json

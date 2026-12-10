@@ -1,0 +1,28 @@
+CREATE OR REPLACE PACKAGE pkg_inscription AS
+  PROCEDURE inscrire_etudiant(p_id_etudiant IN NUMBER, p_id_groupe IN NUMBER, p_statut OUT VARCHAR2);
+  PROCEDURE annuler_inscription(p_id_inscription IN NUMBER, p_id_etudiant IN NUMBER);
+  PROCEDURE promouvoir_attente(p_id_groupe IN NUMBER); -- sans COMMIT
+  FUNCTION f_position_attente(p_id_inscription IN NUMBER) RETURN NUMBER;
+  PROCEDURE consulter_ateliers;
+  PROCEDURE consulter_statut(p_id_etudiant IN NUMBER);
+END pkg_inscription;
+/
+CREATE OR REPLACE PACKAGE pkg_gestion AS
+  PROCEDURE ajouter_atelier(p_titre IN ateliers.titre%TYPE, p_id_atelier OUT ateliers.id_atelier%TYPE);
+  PROCEDURE modifier_atelier(p_id_atelier IN ateliers.id_atelier%TYPE, p_titre IN ateliers.titre%TYPE);
+  PROCEDURE supprimer_atelier(p_id_atelier IN ateliers.id_atelier%TYPE);
+  PROCEDURE creer_groupe(p_id_atelier IN groupes.id_atelier%TYPE, p_nom IN groupes.nom_groupe%TYPE,
+                         p_date IN groupes.date_atelier%TYPE, p_capacite IN groupes.capacite%TYPE,
+                         p_id_groupe OUT groupes.id_groupe%TYPE);
+  PROCEDURE modifier_capacite(p_id_groupe IN groupes.id_groupe%TYPE, p_capacite IN groupes.capacite%TYPE);
+  PROCEDURE changer_statut_groupe(p_id_groupe IN groupes.id_groupe%TYPE, p_statut IN groupes.statut%TYPE);
+  PROCEDURE cloturer_atelier(p_id_atelier IN ateliers.id_atelier%TYPE);
+  PROCEDURE afficher_groupes(p_id_atelier IN ateliers.id_atelier%TYPE);
+  FUNCTION f_places_disponibles(p_id_groupe IN groupes.id_groupe%TYPE) RETURN NUMBER;
+  PROCEDURE afficher_inscrits(p_id_groupe IN groupes.id_groupe%TYPE);
+  PROCEDURE afficher_attente(p_id_groupe IN groupes.id_groupe%TYPE);
+  PROCEDURE afficher_desistes(p_id_groupe IN groupes.id_groupe%TYPE);
+  PROCEDURE afficher_statistiques;
+  PROCEDURE afficher_ateliers_demandes;
+END pkg_gestion;
+/

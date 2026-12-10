@@ -1,0 +1,246 @@
+CREATE OR REPLACE VIEW v_stats_groupes AS
+SELECT g.id_groupe, g.id_atelier, a.titre, g.nom_groupe, g.capacite,
+       COUNT(CASE WHEN i.statut = 'CONFIRMEE' THEN 1 END) AS confirmes,
+       COUNT(CASE WHEN i.statut = 'ATTENTE'   THEN 1 END) AS en_attente,
+       COUNT(CASE WHEN i.statut = 'ANNULEE'   THEN 1 END) AS desistements,
+       g.capacite - COUNT(CASE WHEN i.statut = 'CONFIRMEE' THEN 1 END) AS places_disponibles,
+       ROUND(100 * COUNT(CASE WHEN i.statut = 'CONFIRMEE' THEN 1 END) / g.capacite, 1) AS taux
+  FROM groupes g
+  JOIN ateliers a ON a.id_atelier = g.id_atelier
+  LEFT JOIN inscriptions i ON i.id_groupe = g.id_groupe
+ GROUP BY g.id_groupe, g.id_atelier, a.titre, g.nom_groupe, g.capacite;
+
+CREATE OR REPLACE PACKAGE BODY pkg_gestion AS
+
+  PROCEDURE ajouter_atelier(p_titre IN ateliers.titre%TYPE, p_id_atelier OUT ateliers.id_atelier%TYPE) IS
+  BEGIN
+    INSERT INTO ateliers (titre) VALUES (TRIM(p_titre)) RETURNING id_atelier INTO p_id_atelier;
+    COMMIT;
+  EXCEPTION
+    WHEN DUP_VAL_ON_INDEX THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20004, 'Un atelier porte deja ce titre.');
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END ajouter_atelier;
+
+  PROCEDURE modifier_atelier(p_id_atelier IN ateliers.id_atelier%TYPE, p_titre IN ateliers.titre%TYPE) IS
+  BEGIN
+    UPDATE ateliers SET titre = TRIM(p_titre) WHERE id_atelier = p_id_atelier;
+    IF SQL%ROWCOUNT = 0 THEN
+      RAISE_APPLICATION_ERROR(-20003, 'Atelier introuvable.');
+    END IF;
+    COMMIT;
+  EXCEPTION
+    WHEN DUP_VAL_ON_INDEX THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20004, 'Un atelier porte deja ce titre.');
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END modifier_atelier;
+
+  PROCEDURE supprimer_atelier(p_id_atelier IN ateliers.id_atelier%TYPE) IS
+    CURSOR c_groupes(p_id ateliers.id_atelier%TYPE) IS
+      SELECT id_groupe FROM groupes WHERE id_atelier = p_id FOR UPDATE;
+    v_id_groupe groupes.id_groupe%TYPE;
+    v_id        ateliers.id_atelier%TYPE;
+    v_nb        PLS_INTEGER;
+  BEGIN
+    SELECT id_atelier INTO v_id FROM ateliers WHERE id_atelier = p_id_atelier FOR UPDATE;
+    OPEN c_groupes(p_id_atelier);
+    LOOP
+      FETCH c_groupes INTO v_id_groupe;
+      EXIT WHEN c_groupes%NOTFOUND;
+      SELECT COUNT(*) INTO v_nb FROM inscriptions WHERE id_groupe = v_id_groupe;
+      IF v_nb > 0 THEN
+        RAISE_APPLICATION_ERROR(-20004, 'Suppression refusee : des inscriptions existent.');
+      END IF;
+    END LOOP;
+    CLOSE c_groupes;
+    DELETE FROM groupes  WHERE id_atelier = p_id_atelier;
+    DELETE FROM ateliers WHERE id_atelier = p_id_atelier;
+    COMMIT;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20003, 'Atelier introuvable.');
+    WHEN OTHERS THEN
+      IF c_groupes%ISOPEN THEN CLOSE c_groupes; END IF;
+      ROLLBACK;
+      RAISE;
+  END supprimer_atelier;
+
+  PROCEDURE creer_groupe(p_id_atelier IN groupes.id_atelier%TYPE, p_nom IN groupes.nom_groupe%TYPE,
+                         p_date IN groupes.date_atelier%TYPE, p_capacite IN groupes.capacite%TYPE,
+                         p_id_groupe OUT groupes.id_groupe%TYPE) IS
+    v_id ateliers.id_atelier%TYPE;
+  BEGIN
+    IF p_capacite IS NULL OR p_capacite <= 0 THEN
+      RAISE_APPLICATION_ERROR(-20005, 'La capacite doit etre positive.');
+    END IF;
+    SELECT id_atelier INTO v_id FROM ateliers WHERE id_atelier = p_id_atelier FOR UPDATE;
+    INSERT INTO groupes (id_atelier, nom_groupe, date_atelier, capacite)
+    VALUES (p_id_atelier, TRIM(p_nom), p_date, p_capacite)
+    RETURNING id_groupe INTO p_id_groupe;
+    COMMIT;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20003, 'Atelier introuvable.');
+    WHEN DUP_VAL_ON_INDEX THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20004, 'Ce nom de groupe existe deja pour cet atelier.');
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END creer_groupe;
+
+  PROCEDURE modifier_capacite(p_id_groupe IN groupes.id_groupe%TYPE, p_capacite IN groupes.capacite%TYPE) IS
+    e_capacite_invalide EXCEPTION;
+    r_groupe groupes%ROWTYPE;
+    v_nb     PLS_INTEGER;
+  BEGIN
+    SELECT * INTO r_groupe FROM groupes WHERE id_groupe = p_id_groupe FOR UPDATE;
+    SELECT COUNT(*) INTO v_nb FROM inscriptions
+     WHERE id_groupe = p_id_groupe AND statut = 'CONFIRMEE';
+    IF p_capacite IS NULL OR p_capacite <= 0 OR p_capacite < v_nb THEN
+      RAISE e_capacite_invalide;
+    END IF;
+    UPDATE groupes SET capacite = p_capacite WHERE id_groupe = p_id_groupe;
+    IF p_capacite > r_groupe.capacite THEN
+      pkg_inscription.promouvoir_attente(p_id_groupe);
+    END IF;
+    COMMIT;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20003, 'Groupe introuvable.');
+    WHEN e_capacite_invalide THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20005, 'Capacite invalide (inferieure aux confirmes ou nulle).');
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END modifier_capacite;
+
+  PROCEDURE changer_statut_groupe(p_id_groupe IN groupes.id_groupe%TYPE, p_statut IN groupes.statut%TYPE) IS
+  BEGIN
+    IF p_statut IS NULL OR p_statut NOT IN ('OUVERT','FERME') THEN
+      RAISE_APPLICATION_ERROR(-20004, 'Statut invalide.');
+    END IF;
+    UPDATE groupes SET statut = p_statut WHERE id_groupe = p_id_groupe;
+    IF SQL%ROWCOUNT = 0 THEN
+      RAISE_APPLICATION_ERROR(-20003, 'Groupe introuvable.');
+    END IF;
+    COMMIT;
+  EXCEPTION
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END changer_statut_groupe;
+
+  PROCEDURE cloturer_atelier(p_id_atelier IN ateliers.id_atelier%TYPE) IS
+  BEGIN
+    UPDATE groupes SET statut = 'FERME' WHERE id_atelier = p_id_atelier;
+    IF SQL%ROWCOUNT = 0 THEN
+      RAISE_APPLICATION_ERROR(-20003, 'Aucun groupe pour cet atelier.');
+    END IF;
+    COMMIT;
+  EXCEPTION
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END cloturer_atelier;
+
+  PROCEDURE afficher_groupes(p_id_atelier IN ateliers.id_atelier%TYPE) IS
+    CURSOR c_groupes(p_id ateliers.id_atelier%TYPE) IS
+      SELECT * FROM groupes WHERE id_atelier = p_id ORDER BY nom_groupe;
+    r_groupe c_groupes%ROWTYPE;
+  BEGIN
+    OPEN c_groupes(p_id_atelier);
+    LOOP
+      FETCH c_groupes INTO r_groupe;
+      EXIT WHEN c_groupes%NOTFOUND;
+      DBMS_OUTPUT.PUT_LINE(r_groupe.id_groupe || ' | ' || r_groupe.nom_groupe || ' | ' ||
+        TO_CHAR(r_groupe.date_atelier, 'DD/MM/YYYY') || ' | ' || r_groupe.capacite || ' | ' || r_groupe.statut);
+    END LOOP;
+    CLOSE c_groupes;
+  END afficher_groupes;
+
+  FUNCTION f_places_disponibles(p_id_groupe IN groupes.id_groupe%TYPE) RETURN NUMBER IS
+    v_places NUMBER;
+  BEGIN
+    SELECT places_disponibles INTO v_places FROM v_stats_groupes WHERE id_groupe = p_id_groupe;
+    RETURN v_places;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      RAISE_APPLICATION_ERROR(-20003, 'Groupe introuvable.');
+  END f_places_disponibles;
+
+  -- Procedure privee commune aux trois listes
+  PROCEDURE afficher_par_statut(p_id_groupe IN groupes.id_groupe%TYPE,
+                                p_statut    IN inscriptions.statut%TYPE) IS
+    CURSOR c_liste(p_g inscriptions.id_groupe%TYPE, p_s inscriptions.statut%TYPE) IS
+      SELECT e.nom, e.prenom, e.email, i.date_demande
+        FROM inscriptions i JOIN etudiants e ON e.id_etudiant = i.id_etudiant
+       WHERE i.id_groupe = p_g AND i.statut = p_s
+       ORDER BY i.date_demande, i.id_inscription;
+    r_ligne  c_liste%ROWTYPE;
+    v_places NUMBER;
+    v_rang   PLS_INTEGER := 0;
+  BEGIN
+    v_places := f_places_disponibles(p_id_groupe); -- verifie que le groupe existe
+    OPEN c_liste(p_id_groupe, p_statut);
+    LOOP
+      FETCH c_liste INTO r_ligne;
+      EXIT WHEN c_liste%NOTFOUND;
+      v_rang := v_rang + 1;
+      DBMS_OUTPUT.PUT_LINE(v_rang || '. ' || r_ligne.nom || ' ' || r_ligne.prenom || ' | ' ||
+        r_ligne.email || ' | ' || TO_CHAR(r_ligne.date_demande, 'DD/MM/YYYY HH24:MI:SS'));
+    END LOOP;
+    CLOSE c_liste;
+    IF v_rang = 0 THEN
+      DBMS_OUTPUT.PUT_LINE('Aucun etudiant.');
+    END IF;
+  END afficher_par_statut;
+
+  PROCEDURE afficher_inscrits(p_id_groupe IN groupes.id_groupe%TYPE) IS
+  BEGIN
+    afficher_par_statut(p_id_groupe, 'CONFIRMEE');
+  END afficher_inscrits;
+
+  PROCEDURE afficher_attente(p_id_groupe IN groupes.id_groupe%TYPE) IS
+  BEGIN
+    afficher_par_statut(p_id_groupe, 'ATTENTE');
+  END afficher_attente;
+
+  PROCEDURE afficher_desistes(p_id_groupe IN groupes.id_groupe%TYPE) IS
+  BEGIN
+    afficher_par_statut(p_id_groupe, 'ANNULEE');
+  END afficher_desistes;
+
+  PROCEDURE afficher_statistiques IS
+    CURSOR c_stats IS SELECT * FROM v_stats_groupes ORDER BY id_atelier, nom_groupe;
+    r_stat c_stats%ROWTYPE;
+  BEGIN
+    OPEN c_stats;
+    LOOP
+      FETCH c_stats INTO r_stat;
+      EXIT WHEN c_stats%NOTFOUND;
+      DBMS_OUTPUT.PUT_LINE(r_stat.titre || ' | ' || r_stat.nom_groupe ||
+        ' | confirmes ' || r_stat.confirmes || '/' || r_stat.capacite ||
+        ' | attente ' || r_stat.en_attente || ' | desistes ' || r_stat.desistements ||
+        ' | places ' || r_stat.places_disponibles || ' | taux ' || r_stat.taux || '%');
+    END LOOP;
+    CLOSE c_stats;
+  END afficher_statistiques;
+
+  PROCEDURE afficher_ateliers_demandes IS
+    CURSOR c_top IS
+      SELECT titre, SUM(confirmes + en_attente + desistements) AS demandes
+        FROM v_stats_groupes
+       GROUP BY id_atelier, titre
+       ORDER BY demandes DESC, titre;
+    r_top c_top%ROWTYPE;
+  BEGIN
+    OPEN c_top;
+    LOOP
+      FETCH c_top INTO r_top;
+      EXIT WHEN c_top%NOTFOUND;
+      DBMS_OUTPUT.PUT_LINE(r_top.titre || ' : ' || r_top.demandes || ' demande(s)');
+    END LOOP;
+    CLOSE c_top;
+  END afficher_ateliers_demandes;
+
+END pkg_gestion;
+/
