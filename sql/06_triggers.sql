@@ -1,3 +1,4 @@
+-- Journal des changements de statut (INSCRIPTION / DESISTEMENT / PROMOTION)
 CREATE OR REPLACE TRIGGER trg_insc_historique
 AFTER INSERT OR UPDATE OF statut ON inscriptions
 FOR EACH ROW
@@ -19,10 +20,10 @@ BEGIN
   VALUES (:NEW.id_inscription, :OLD.statut, :NEW.statut, v_operation);
 END;
 /
--- RG10 : une inscription n'est jamais supprimee
+-- RG10 : une inscription n'est jamais supprimee (code propre : -20008)
 CREATE OR REPLACE TRIGGER trg_insc_no_delete
 BEFORE DELETE ON inscriptions
 BEGIN
-  RAISE_APPLICATION_ERROR(-20004, 'Suppression interdite : annulez l''inscription.');
+  RAISE_APPLICATION_ERROR(-20008, 'Suppression interdite : annulez l''inscription.');
 END;
 /
