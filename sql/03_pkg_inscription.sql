@@ -1,5 +1,8 @@
 CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
 
+  -- Promeut les premiers etudiants en attente tant qu'il reste des places.
+  -- Ordre : date de demande puis identifiant (RG07). Sans COMMIT : c'est
+  -- l'appelant (annuler_inscription, modifier_capacite) qui termine la transaction.
   PROCEDURE promouvoir_attente(p_id_groupe IN NUMBER) IS
     CURSOR c_attente(p_g inscriptions.id_groupe%TYPE) IS
       SELECT id_inscription FROM inscriptions
@@ -23,13 +26,20 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     CLOSE c_attente;
   END promouvoir_attente;
 
+  -- p_statut (OUT) : 'CONFIRMEE' ou 'EN_ATTENTE'  (valeurs demandees par le PDF).
+  -- En base, une inscription en attente a le statut 'ATTENTE'.
   PROCEDURE inscrire_etudiant(p_id_etudiant IN NUMBER, p_id_groupe IN NUMBER, p_statut OUT VARCHAR2) IS
     e_deja_inscrit EXCEPTION;
     e_ferme        EXCEPTION;
     r_groupe       groupes%ROWTYPE;
     v_id           etudiants.id_etudiant%TYPE;
     v_nb           PLS_INTEGER;
+    v_statut_insc  inscriptions.statut%TYPE;
+    -- Heure reelle de la demande, prise AVANT l'attente eventuelle du verrou (RG07)
+    v_demande      inscriptions.date_demande%TYPE := SYSTIMESTAMP;
   BEGIN
+    SAVEPOINT sp_inscrire;
+    p_statut := NULL;
     -- Le verrou serialise les demandes sur le meme groupe
     SELECT * INTO r_groupe FROM groupes WHERE id_groupe = p_id_groupe FOR UPDATE;
     SELECT id_etudiant INTO v_id FROM etudiants WHERE id_etudiant = p_id_etudiant;
@@ -41,49 +51,67 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     IF v_nb > 0 THEN
       RAISE e_deja_inscrit;
     END IF;
+    -- Comptage fiable : on detient le verrou du groupe
     SELECT COUNT(*) INTO v_nb FROM inscriptions
      WHERE id_groupe = p_id_groupe AND statut = 'CONFIRMEE';
-    p_statut := CASE WHEN v_nb < r_groupe.capacite THEN 'CONFIRMEE' ELSE 'ATTENTE' END;
-    INSERT INTO inscriptions (id_etudiant, id_groupe, statut)
-    VALUES (p_id_etudiant, p_id_groupe, p_statut);
+    IF v_nb < r_groupe.capacite THEN
+      v_statut_insc := 'CONFIRMEE';
+      p_statut      := 'CONFIRMEE';
+    ELSE
+      v_statut_insc := 'ATTENTE';
+      p_statut      := 'EN_ATTENTE';
+    END IF;
+    INSERT INTO inscriptions (id_etudiant, id_groupe, date_demande, statut)
+    VALUES (p_id_etudiant, p_id_groupe, v_demande, v_statut_insc);
     COMMIT;
   EXCEPTION
     WHEN e_deja_inscrit OR DUP_VAL_ON_INDEX THEN
-      ROLLBACK;
+      ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20001, 'Etudiant deja inscrit a ce groupe.');
     WHEN e_ferme THEN
-      ROLLBACK;
+      ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20002, 'Les inscriptions sont fermees.');
     WHEN NO_DATA_FOUND THEN
-      ROLLBACK;
+      ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20003, 'Etudiant ou groupe introuvable.');
-    WHEN OTHERS THEN ROLLBACK; RAISE;
+    WHEN OTHERS THEN
+      ROLLBACK TO sp_inscrire; p_statut := NULL;
+      RAISE;
   END inscrire_etudiant;
 
+  -- Desistement : annulation + promotion du premier en attente = UNE transaction.
   PROCEDURE annuler_inscription(p_id_inscription IN NUMBER, p_id_etudiant IN NUMBER) IS
     r_insc     inscriptions%ROWTYPE;
     v_groupe   inscriptions.id_groupe%TYPE;
+    v_proprio  inscriptions.id_etudiant%TYPE;
     v_verrou   groupes.id_groupe%TYPE;
   BEGIN
-    SELECT id_groupe INTO v_groupe FROM inscriptions WHERE id_inscription = p_id_inscription;
+    SAVEPOINT sp_annuler;
+    SELECT id_groupe, id_etudiant INTO v_groupe, v_proprio
+      FROM inscriptions WHERE id_inscription = p_id_inscription;
+    -- Controle du proprietaire AVANT de prendre un verrou
+    IF p_id_etudiant IS NULL OR v_proprio <> p_id_etudiant THEN
+      RAISE_APPLICATION_ERROR(-20006, 'Cette inscription ne vous appartient pas.');
+    END IF;
+    -- Meme ordre de verrouillage que inscrire_etudiant : groupe, puis inscription
     SELECT id_groupe INTO v_verrou FROM groupes WHERE id_groupe = v_groupe FOR UPDATE;
     SELECT * INTO r_insc FROM inscriptions WHERE id_inscription = p_id_inscription FOR UPDATE;
-    IF p_id_etudiant IS NULL OR r_insc.id_etudiant <> p_id_etudiant THEN
-      RAISE_APPLICATION_ERROR(-20004, 'Cette inscription ne vous appartient pas.');
-    END IF;
     IF r_insc.statut = 'ANNULEE' THEN
-      RAISE_APPLICATION_ERROR(-20004, 'Inscription deja annulee.');
+      RAISE_APPLICATION_ERROR(-20007, 'Inscription deja annulee.');
     END IF;
-    UPDATE inscriptions SET statut = 'ANNULEE' WHERE id_inscription = p_id_inscription;
+    UPDATE inscriptions SET statut = 'ANNULEE' WHERE id_inscription = p_id_inscription; -- RG10 : pas de DELETE
     IF r_insc.statut = 'CONFIRMEE' THEN
+      -- une place vient de se liberer : le premier en attente la prend
       promouvoir_attente(v_groupe);
     END IF;
     COMMIT; -- annulation et promotion : une seule transaction
   EXCEPTION
     WHEN NO_DATA_FOUND THEN
-      ROLLBACK;
+      ROLLBACK TO sp_annuler;
       RAISE_APPLICATION_ERROR(-20003, 'Inscription introuvable.');
-    WHEN OTHERS THEN ROLLBACK; RAISE;
+    WHEN OTHERS THEN
+      ROLLBACK TO sp_annuler;
+      RAISE;
   END annuler_inscription;
 
   FUNCTION f_position_attente(p_id_inscription IN NUMBER) RETURN NUMBER IS
@@ -120,17 +148,22 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
        WHERE i.id_etudiant = p_e
        ORDER BY g.date_atelier, i.id_inscription;
     r_ligne c_statut%ROWTYPE;
+    v_nb    PLS_INTEGER := 0;
   BEGIN
     OPEN c_statut(p_id_etudiant);
     LOOP
       FETCH c_statut INTO r_ligne;
       EXIT WHEN c_statut%NOTFOUND;
+      v_nb := v_nb + 1;
       DBMS_OUTPUT.PUT_LINE(r_ligne.titre || ' | ' || r_ligne.nom_groupe || ' | ' ||
         TO_CHAR(r_ligne.date_atelier, 'DD/MM/YYYY') || ' | ' || r_ligne.statut ||
         CASE WHEN r_ligne.statut = 'ATTENTE'
              THEN ' | position ' || f_position_attente(r_ligne.id_inscription) END);
     END LOOP;
     CLOSE c_statut;
+    IF v_nb = 0 THEN
+      DBMS_OUTPUT.PUT_LINE('Aucune inscription.');
+    END IF;
   END consulter_statut;
 
 END pkg_inscription;
