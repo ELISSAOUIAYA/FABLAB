@@ -31,6 +31,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
   PROCEDURE inscrire_etudiant(p_id_etudiant IN NUMBER, p_id_groupe IN NUMBER, p_statut OUT VARCHAR2) IS
     e_deja_inscrit EXCEPTION;
     e_ferme        EXCEPTION;
+    e_meme_atelier EXCEPTION;
     r_groupe       groupes%ROWTYPE;
     v_id           etudiants.id_etudiant%TYPE;
     v_nb           PLS_INTEGER;
@@ -42,7 +43,8 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     p_statut := NULL;
     -- Le verrou serialise les demandes sur le meme groupe
     SELECT * INTO r_groupe FROM groupes WHERE id_groupe = p_id_groupe FOR UPDATE;
-    SELECT id_etudiant INTO v_id FROM etudiants WHERE id_etudiant = p_id_etudiant;
+    -- Verrou sur l'etudiant : deux demandes simultanees du meme etudiant sont serialisees
+    SELECT id_etudiant INTO v_id FROM etudiants WHERE id_etudiant = p_id_etudiant FOR UPDATE;
     IF r_groupe.statut = 'FERME' THEN
       RAISE e_ferme;
     END IF;
@@ -51,7 +53,14 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     IF v_nb > 0 THEN
       RAISE e_deja_inscrit;
     END IF;
-    -- Comptage fiable : on detient le verrou du groupe
+    
+    -- Un seul groupe actif par atelier
+    SELECT COUNT(*) INTO v_nb
+      FROM inscriptions i JOIN groupes g ON g.id_groupe = i.id_groupe
+     WHERE i.id_etudiant = p_id_etudiant AND g.id_atelier = r_groupe.id_atelier
+       AND i.id_groupe <> p_id_groupe AND i.statut <> 'ANNULEE';
+    IF v_nb > 0 THEN
+    END IF;
     SELECT COUNT(*) INTO v_nb FROM inscriptions
      WHERE id_groupe = p_id_groupe AND statut = 'CONFIRMEE';
     IF v_nb < r_groupe.capacite THEN
@@ -68,6 +77,9 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     WHEN e_deja_inscrit OR DUP_VAL_ON_INDEX THEN
       ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20001, 'Etudiant deja inscrit a ce groupe.');
+    WHEN e_meme_atelier THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20006, 'Deja inscrit a un autre groupe de ce meme atelier.');
     WHEN e_ferme THEN
       ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20002, 'Les inscriptions sont fermees.');
