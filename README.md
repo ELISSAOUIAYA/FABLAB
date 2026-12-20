@@ -19,3 +19,5 @@ test_gestion.sql, test_inscription.sql, test_concurrence.sql (dossier tests)
 ## Travail sur main, une personne a la fois
 Ordre : 1, 2, 3, 4. Avant : git pull. Apres : git add, commit, push.
 Pas de mots de passe ni de donnees reelles dans le depot.
+
+Securite (roles base de donnees) : sql/11_securite_admin.sql (ADMIN) puis sql/11_securite_fablab.sql (FABLAB). Test : tests/test_privileges.sql

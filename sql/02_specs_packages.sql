@@ -3,6 +3,12 @@ CREATE OR REPLACE PACKAGE pkg_inscription AS
   PROCEDURE annuler_inscription(p_id_inscription IN NUMBER, p_id_etudiant IN NUMBER);
   PROCEDURE promouvoir_attente(p_id_groupe IN NUMBER); -- sans COMMIT
   FUNCTION f_position_attente(p_id_inscription IN NUMBER) RETURN NUMBER;
+  PROCEDURE modifier_profil(p_id_etudiant IN etudiants.id_etudiant%TYPE, p_filiere IN etudiants.filiere%TYPE,
+                            p_niveau IN etudiants.niveau%TYPE);
+  FUNCTION f_profil_complet(p_id_etudiant IN NUMBER) RETURN NUMBER;
+  FUNCTION f_nb_notifications_non_lues(p_id_etudiant IN NUMBER) RETURN NUMBER;
+  PROCEDURE marquer_notification_lue(p_id_etudiant IN NUMBER, p_id_notification IN NUMBER);
+  PROCEDURE marquer_notifications_lues(p_id_etudiant IN NUMBER);
   PROCEDURE consulter_ateliers;
   PROCEDURE consulter_statut(p_id_etudiant IN NUMBER);
 END pkg_inscription;
@@ -17,6 +23,13 @@ CREATE OR REPLACE PACKAGE pkg_gestion AS
   PROCEDURE modifier_capacite(p_id_groupe IN groupes.id_groupe%TYPE, p_capacite IN groupes.capacite%TYPE);
   PROCEDURE changer_statut_groupe(p_id_groupe IN groupes.id_groupe%TYPE, p_statut IN groupes.statut%TYPE);
   PROCEDURE cloturer_atelier(p_id_atelier IN ateliers.id_atelier%TYPE);
+  PROCEDURE ajouter_etudiant(p_nom IN etudiants.nom%TYPE, p_prenom IN etudiants.prenom%TYPE,
+                             p_email IN etudiants.email%TYPE, p_filiere IN etudiants.filiere%TYPE,
+                             p_niveau IN etudiants.niveau%TYPE, p_id_etudiant OUT etudiants.id_etudiant%TYPE);
+  PROCEDURE modifier_etudiant(p_id_etudiant IN etudiants.id_etudiant%TYPE, p_nom IN etudiants.nom%TYPE,
+                              p_prenom IN etudiants.prenom%TYPE, p_email IN etudiants.email%TYPE,
+                              p_filiere IN etudiants.filiere%TYPE, p_niveau IN etudiants.niveau%TYPE);
+  PROCEDURE supprimer_etudiant(p_id_etudiant IN etudiants.id_etudiant%TYPE);
   PROCEDURE afficher_groupes(p_id_atelier IN ateliers.id_atelier%TYPE);
   FUNCTION f_places_disponibles(p_id_groupe IN groupes.id_groupe%TYPE) RETURN NUMBER;
   PROCEDURE afficher_inscrits(p_id_groupe IN groupes.id_groupe%TYPE);

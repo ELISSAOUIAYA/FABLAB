@@ -142,6 +142,71 @@ CREATE OR REPLACE PACKAGE BODY pkg_gestion AS
     WHEN OTHERS THEN ROLLBACK; RAISE;
   END cloturer_atelier;
 
+  PROCEDURE ajouter_etudiant(p_nom IN etudiants.nom%TYPE, p_prenom IN etudiants.prenom%TYPE,
+                             p_email IN etudiants.email%TYPE, p_filiere IN etudiants.filiere%TYPE,
+                             p_niveau IN etudiants.niveau%TYPE, p_id_etudiant OUT etudiants.id_etudiant%TYPE) IS
+  BEGIN
+    IF TRIM(p_nom) IS NULL OR TRIM(p_prenom) IS NULL OR INSTR(p_email, '@') < 2 THEN
+      RAISE_APPLICATION_ERROR(-20004, 'Nom, prenom et e-mail valide obligatoires.');
+    END IF;
+    IF p_niveau IS NOT NULL AND p_niveau NOT IN ('L1','L2','L3','M1','M2','DOCTORAT') THEN
+      RAISE_APPLICATION_ERROR(-20004, 'Niveau invalide.');
+    END IF;
+    INSERT INTO etudiants (nom, prenom, email, filiere, niveau)
+    VALUES (TRIM(p_nom), TRIM(p_prenom), LOWER(TRIM(p_email)), TRIM(p_filiere), p_niveau)
+    RETURNING id_etudiant INTO p_id_etudiant;
+    COMMIT;
+  EXCEPTION
+    WHEN DUP_VAL_ON_INDEX THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20004, 'Cet e-mail existe deja.');
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END ajouter_etudiant;
+
+  PROCEDURE modifier_etudiant(p_id_etudiant IN etudiants.id_etudiant%TYPE, p_nom IN etudiants.nom%TYPE,
+                              p_prenom IN etudiants.prenom%TYPE, p_email IN etudiants.email%TYPE,
+                              p_filiere IN etudiants.filiere%TYPE, p_niveau IN etudiants.niveau%TYPE) IS
+  BEGIN
+    IF TRIM(p_nom) IS NULL OR TRIM(p_prenom) IS NULL OR INSTR(p_email, '@') < 2 THEN
+      RAISE_APPLICATION_ERROR(-20004, 'Nom, prenom et e-mail valide obligatoires.');
+    END IF;
+    IF p_niveau IS NOT NULL AND p_niveau NOT IN ('L1','L2','L3','M1','M2','DOCTORAT') THEN
+      RAISE_APPLICATION_ERROR(-20004, 'Niveau invalide.');
+    END IF;
+    UPDATE etudiants
+       SET nom = TRIM(p_nom), prenom = TRIM(p_prenom), email = LOWER(TRIM(p_email)),
+           filiere = TRIM(p_filiere), niveau = p_niveau
+     WHERE id_etudiant = p_id_etudiant;
+    IF SQL%ROWCOUNT = 0 THEN
+      RAISE_APPLICATION_ERROR(-20003, 'Etudiant introuvable.');
+    END IF;
+    COMMIT;
+  EXCEPTION
+    WHEN DUP_VAL_ON_INDEX THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20004, 'Cet e-mail existe deja.');
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END modifier_etudiant;
+
+  PROCEDURE supprimer_etudiant(p_id_etudiant IN etudiants.id_etudiant%TYPE) IS
+    v_id etudiants.id_etudiant%TYPE;
+    v_nb PLS_INTEGER;
+  BEGIN
+    SELECT id_etudiant INTO v_id FROM etudiants WHERE id_etudiant = p_id_etudiant FOR UPDATE;
+    SELECT COUNT(*) INTO v_nb FROM inscriptions WHERE id_etudiant = p_id_etudiant;
+    IF v_nb > 0 THEN
+      RAISE_APPLICATION_ERROR(-20004, 'Suppression refusee : l''etudiant a des inscriptions.');
+    END IF;
+    DELETE FROM notifications WHERE id_etudiant = p_id_etudiant;
+    DELETE FROM etudiants WHERE id_etudiant = p_id_etudiant;
+    COMMIT;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+      ROLLBACK;
+      RAISE_APPLICATION_ERROR(-20003, 'Etudiant introuvable.');
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END supprimer_etudiant;
+
   PROCEDURE afficher_groupes(p_id_atelier IN ateliers.id_atelier%TYPE) IS
     CURSOR c_groupes(p_id ateliers.id_atelier%TYPE) IS
       SELECT * FROM groupes WHERE id_atelier = p_id ORDER BY nom_groupe;

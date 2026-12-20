@@ -39,14 +39,16 @@ DECLARE
   END;
 BEGIN
   FOR i IN 1..v_prenoms.COUNT LOOP
-    INSERT INTO etudiants (nom, prenom, email, filiere)
+    INSERT INTO etudiants (nom, prenom, email, filiere, niveau)
     VALUES ('Test', v_prenoms(i), LOWER(v_prenoms(i)) || '@example.com',
-            CASE MOD(i, 3) WHEN 0 THEN 'Informatique' WHEN 1 THEN 'DevOps' ELSE 'Mathematiques' END)
+            CASE MOD(i, 3) WHEN 0 THEN 'Informatique' WHEN 1 THEN 'DevOps' ELSE 'Mathematiques' END,
+            CASE MOD(i, 4) WHEN 0 THEN 'L3' WHEN 1 THEN 'M1' WHEN 2 THEN 'M2' ELSE 'L2' END)
     RETURNING id_etudiant INTO v_id;
     v_etu.EXTEND; v_etu(v_etu.COUNT) := v_id;
   END LOOP;
   FOR a IN 1..v_titres.COUNT LOOP
-    INSERT INTO ateliers (titre) VALUES (v_titres(a)) RETURNING id_atelier INTO v_atel;
+    INSERT INTO ateliers (titre, date_atelier) VALUES (v_titres(a), DATE '2026-12-05' + 7 * (a - 1))
+    RETURNING id_atelier INTO v_atel;
     FOR g IN 1..3 LOOP
       INSERT INTO groupes (id_atelier, nom_groupe, date_atelier, capacite)
       VALUES (v_atel, 'Groupe ' || g, DATE '2026-12-05' + 7 * (a - 1),

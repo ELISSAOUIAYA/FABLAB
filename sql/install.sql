@@ -6,4 +6,5 @@
 @@05_pkg_stats.sql
 @@06_triggers.sql
 @@08_notifications.sql
+@@09_objets_dashboard.sql
 @@07_donnees_test.sql

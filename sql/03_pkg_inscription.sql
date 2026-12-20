@@ -32,6 +32,8 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     e_deja_inscrit EXCEPTION;
     e_ferme        EXCEPTION;
     e_meme_atelier EXCEPTION;
+    e_profil_incomplet EXCEPTION;
+    r_etu          etudiants%ROWTYPE;
     r_groupe       groupes%ROWTYPE;
     v_id           etudiants.id_etudiant%TYPE;
     v_nb           PLS_INTEGER;
@@ -44,22 +46,25 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     -- Le verrou serialise les demandes sur le meme groupe
     SELECT * INTO r_groupe FROM groupes WHERE id_groupe = p_id_groupe FOR UPDATE;
     -- Verrou sur l'etudiant : deux demandes simultanees du meme etudiant sont serialisees
-    SELECT id_etudiant INTO v_id FROM etudiants WHERE id_etudiant = p_id_etudiant FOR UPDATE;
+    SELECT * INTO r_etu FROM etudiants WHERE id_etudiant = p_id_etudiant FOR UPDATE;
     IF r_groupe.statut = 'FERME' THEN
       RAISE e_ferme;
+    END IF;
+    IF r_etu.filiere IS NULL OR r_etu.niveau IS NULL THEN
+      RAISE e_profil_incomplet;
     END IF;
     SELECT COUNT(*) INTO v_nb FROM inscriptions
      WHERE id_etudiant = p_id_etudiant AND id_groupe = p_id_groupe AND statut <> 'ANNULEE';
     IF v_nb > 0 THEN
       RAISE e_deja_inscrit;
     END IF;
-    
     -- Un seul groupe actif par atelier
     SELECT COUNT(*) INTO v_nb
       FROM inscriptions i JOIN groupes g ON g.id_groupe = i.id_groupe
      WHERE i.id_etudiant = p_id_etudiant AND g.id_atelier = r_groupe.id_atelier
        AND i.id_groupe <> p_id_groupe AND i.statut <> 'ANNULEE';
     IF v_nb > 0 THEN
+      RAISE e_meme_atelier;
     END IF;
     SELECT COUNT(*) INTO v_nb FROM inscriptions
      WHERE id_groupe = p_id_groupe AND statut = 'CONFIRMEE';
@@ -78,8 +83,11 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
       ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20001, 'Etudiant deja inscrit a ce groupe.');
     WHEN e_meme_atelier THEN
-      ROLLBACK;
+      ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20006, 'Deja inscrit a un autre groupe de ce meme atelier.');
+    WHEN e_profil_incomplet THEN
+      ROLLBACK TO sp_inscrire; p_statut := NULL;
+      RAISE_APPLICATION_ERROR(-20009, 'Profil incomplet : renseignez votre filiere et votre niveau.');
     WHEN e_ferme THEN
       ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20002, 'Les inscriptions sont fermees.');
@@ -103,7 +111,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
       FROM inscriptions WHERE id_inscription = p_id_inscription;
     -- Controle du proprietaire AVANT de prendre un verrou
     IF p_id_etudiant IS NULL OR v_proprio <> p_id_etudiant THEN
-      RAISE_APPLICATION_ERROR(-20006, 'Cette inscription ne vous appartient pas.');
+      RAISE_APPLICATION_ERROR(-20004, 'Cette inscription ne vous appartient pas.');
     END IF;
     -- Meme ordre de verrouillage que inscrire_etudiant : groupe, puis inscription
     SELECT id_groupe INTO v_verrou FROM groupes WHERE id_groupe = v_groupe FOR UPDATE;
@@ -160,23 +168,70 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
        WHERE i.id_etudiant = p_e
        ORDER BY g.date_atelier, i.id_inscription;
     r_ligne c_statut%ROWTYPE;
-    v_nb    PLS_INTEGER := 0;
   BEGIN
     OPEN c_statut(p_id_etudiant);
     LOOP
       FETCH c_statut INTO r_ligne;
       EXIT WHEN c_statut%NOTFOUND;
-      v_nb := v_nb + 1;
       DBMS_OUTPUT.PUT_LINE(r_ligne.titre || ' | ' || r_ligne.nom_groupe || ' | ' ||
         TO_CHAR(r_ligne.date_atelier, 'DD/MM/YYYY') || ' | ' || r_ligne.statut ||
         CASE WHEN r_ligne.statut = 'ATTENTE'
              THEN ' | position ' || f_position_attente(r_ligne.id_inscription) END);
     END LOOP;
     CLOSE c_statut;
-    IF v_nb = 0 THEN
-      DBMS_OUTPUT.PUT_LINE('Aucune inscription.');
-    END IF;
   END consulter_statut;
+
+  PROCEDURE modifier_profil(p_id_etudiant IN etudiants.id_etudiant%TYPE, p_filiere IN etudiants.filiere%TYPE,
+                            p_niveau IN etudiants.niveau%TYPE) IS
+  BEGIN
+    IF TRIM(p_filiere) IS NULL OR p_niveau IS NULL
+       OR p_niveau NOT IN ('L1','L2','L3','M1','M2','DOCTORAT') THEN
+      RAISE_APPLICATION_ERROR(-20004, 'Filiere et niveau valides obligatoires.');
+    END IF;
+    UPDATE etudiants SET filiere = TRIM(p_filiere), niveau = p_niveau
+     WHERE id_etudiant = p_id_etudiant;
+    IF SQL%ROWCOUNT = 0 THEN
+      RAISE_APPLICATION_ERROR(-20003, 'Etudiant introuvable.');
+    END IF;
+    COMMIT;
+  EXCEPTION
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END modifier_profil;
+
+  FUNCTION f_profil_complet(p_id_etudiant IN NUMBER) RETURN NUMBER IS
+    v_ok NUMBER;
+  BEGIN
+    SELECT CASE WHEN filiere IS NOT NULL AND niveau IS NOT NULL THEN 1 ELSE 0 END
+      INTO v_ok FROM etudiants WHERE id_etudiant = p_id_etudiant;
+    RETURN v_ok;
+  EXCEPTION
+    WHEN NO_DATA_FOUND THEN RETURN 0;
+  END f_profil_complet;
+
+  FUNCTION f_nb_notifications_non_lues(p_id_etudiant IN NUMBER) RETURN NUMBER IS
+    v_nb NUMBER;
+  BEGIN
+    SELECT COUNT(*) INTO v_nb FROM notifications
+     WHERE id_etudiant = p_id_etudiant AND lue = 'N';
+    RETURN v_nb;
+  END f_nb_notifications_non_lues;
+
+  PROCEDURE marquer_notification_lue(p_id_etudiant IN NUMBER, p_id_notification IN NUMBER) IS
+  BEGIN
+    UPDATE notifications SET lue = 'O'
+     WHERE id_notification = p_id_notification AND id_etudiant = p_id_etudiant;
+    COMMIT;
+  EXCEPTION
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END marquer_notification_lue;
+
+  PROCEDURE marquer_notifications_lues(p_id_etudiant IN NUMBER) IS
+  BEGIN
+    UPDATE notifications SET lue = 'O' WHERE id_etudiant = p_id_etudiant AND lue = 'N';
+    COMMIT;
+  EXCEPTION
+    WHEN OTHERS THEN ROLLBACK; RAISE;
+  END marquer_notifications_lues;
 
 END pkg_inscription;
 /

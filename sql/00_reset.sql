@@ -1,4 +1,4 @@
--- ATTENTION : developpement seulement. Supprime les tables et leurs donnees.
+
 DROP TABLE notifications CASCADE CONSTRAINTS PURGE;
 DROP TABLE presences CASCADE CONSTRAINTS PURGE;
 DROP TABLE historique_inscriptions CASCADE CONSTRAINTS PURGE;
