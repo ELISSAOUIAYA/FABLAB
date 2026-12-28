@@ -1,8 +1,6 @@
 CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
 
-  -- Promeut les premiers etudiants en attente tant qu'il reste des places.
-  -- Ordre : date de demande puis identifiant (RG07). Sans COMMIT : c'est
-  -- l'appelant (annuler_inscription, modifier_capacite) qui termine la transaction.
+  -- Confirme les premiers etudiants en attente (date puis identifiant) tant qu'il reste des places, sans COMMIT.
   PROCEDURE promouvoir_attente(p_id_groupe IN NUMBER) IS
     CURSOR c_attente(p_g inscriptions.id_groupe%TYPE) IS
       SELECT id_inscription FROM inscriptions
@@ -26,29 +24,32 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     CLOSE c_attente;
   END promouvoir_attente;
 
-  -- p_statut (OUT) : 'CONFIRMEE' ou 'EN_ATTENTE'  (valeurs demandees par le PDF).
-  -- En base, une inscription en attente a le statut 'ATTENTE'.
+  -- Inscrit un etudiant : verrouille le groupe et l'etudiant, controle les regles et renvoie CONFIRMEE ou EN_ATTENTE.
   PROCEDURE inscrire_etudiant(p_id_etudiant IN NUMBER, p_id_groupe IN NUMBER, p_statut OUT VARCHAR2) IS
     e_deja_inscrit EXCEPTION;
     e_ferme        EXCEPTION;
     e_meme_atelier EXCEPTION;
     e_profil_incomplet EXCEPTION;
+    e_compte_inactif   EXCEPTION;
     r_etu          etudiants%ROWTYPE;
     r_groupe       groupes%ROWTYPE;
     v_id           etudiants.id_etudiant%TYPE;
     v_nb           PLS_INTEGER;
     v_statut_insc  inscriptions.statut%TYPE;
-    -- Heure reelle de la demande, prise AVANT l'attente eventuelle du verrou (RG07)
+
     v_demande      inscriptions.date_demande%TYPE := SYSTIMESTAMP;
   BEGIN
     SAVEPOINT sp_inscrire;
     p_statut := NULL;
-    -- Le verrou serialise les demandes sur le meme groupe
+
     SELECT * INTO r_groupe FROM groupes WHERE id_groupe = p_id_groupe FOR UPDATE;
-    -- Verrou sur l'etudiant : deux demandes simultanees du meme etudiant sont serialisees
+
     SELECT * INTO r_etu FROM etudiants WHERE id_etudiant = p_id_etudiant FOR UPDATE;
     IF r_groupe.statut = 'FERME' THEN
       RAISE e_ferme;
+    END IF;
+    IF r_etu.statut_compte <> 'ACTIF' THEN
+      RAISE e_compte_inactif;
     END IF;
     IF r_etu.filiere IS NULL OR r_etu.niveau IS NULL THEN
       RAISE e_profil_incomplet;
@@ -58,7 +59,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     IF v_nb > 0 THEN
       RAISE e_deja_inscrit;
     END IF;
-    -- Un seul groupe actif par atelier
+
     SELECT COUNT(*) INTO v_nb
       FROM inscriptions i JOIN groupes g ON g.id_groupe = i.id_groupe
      WHERE i.id_etudiant = p_id_etudiant AND g.id_atelier = r_groupe.id_atelier
@@ -85,6 +86,9 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     WHEN e_meme_atelier THEN
       ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20006, 'Deja inscrit a un autre groupe de ce meme atelier.');
+    WHEN e_compte_inactif THEN
+      ROLLBACK TO sp_inscrire; p_statut := NULL;
+      RAISE_APPLICATION_ERROR(-20010, 'Compte non actif : contactez le responsable.');
     WHEN e_profil_incomplet THEN
       ROLLBACK TO sp_inscrire; p_statut := NULL;
       RAISE_APPLICATION_ERROR(-20009, 'Profil incomplet : renseignez votre filiere et votre niveau.');
@@ -99,7 +103,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
       RAISE;
   END inscrire_etudiant;
 
-  -- Desistement : annulation + promotion du premier en attente = UNE transaction.
+  -- Desistement : annule l'inscription et promeut le premier en attente dans une seule transaction.
   PROCEDURE annuler_inscription(p_id_inscription IN NUMBER, p_id_etudiant IN NUMBER) IS
     r_insc     inscriptions%ROWTYPE;
     v_groupe   inscriptions.id_groupe%TYPE;
@@ -109,22 +113,22 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     SAVEPOINT sp_annuler;
     SELECT id_groupe, id_etudiant INTO v_groupe, v_proprio
       FROM inscriptions WHERE id_inscription = p_id_inscription;
-    -- Controle du proprietaire AVANT de prendre un verrou
+
     IF p_id_etudiant IS NULL OR v_proprio <> p_id_etudiant THEN
       RAISE_APPLICATION_ERROR(-20004, 'Cette inscription ne vous appartient pas.');
     END IF;
-    -- Meme ordre de verrouillage que inscrire_etudiant : groupe, puis inscription
+
     SELECT id_groupe INTO v_verrou FROM groupes WHERE id_groupe = v_groupe FOR UPDATE;
     SELECT * INTO r_insc FROM inscriptions WHERE id_inscription = p_id_inscription FOR UPDATE;
     IF r_insc.statut = 'ANNULEE' THEN
       RAISE_APPLICATION_ERROR(-20007, 'Inscription deja annulee.');
     END IF;
-    UPDATE inscriptions SET statut = 'ANNULEE' WHERE id_inscription = p_id_inscription; -- RG10 : pas de DELETE
+    UPDATE inscriptions SET statut = 'ANNULEE' WHERE id_inscription = p_id_inscription;
     IF r_insc.statut = 'CONFIRMEE' THEN
-      -- une place vient de se liberer : le premier en attente la prend
+
       promouvoir_attente(v_groupe);
     END IF;
-    COMMIT; -- annulation et promotion : une seule transaction
+    COMMIT;
   EXCEPTION
     WHEN NO_DATA_FOUND THEN
       ROLLBACK TO sp_annuler;
@@ -134,6 +138,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
       RAISE;
   END annuler_inscription;
 
+  -- Renvoie le rang d'une inscription dans la liste d'attente de son groupe (NULL si elle n'est pas en attente).
   FUNCTION f_position_attente(p_id_inscription IN NUMBER) RETURN NUMBER IS
     v_pos NUMBER;
   BEGIN
@@ -146,6 +151,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     RETURN NULLIF(v_pos, 0);
   END f_position_attente;
 
+  -- Affiche la liste des ateliers.
   PROCEDURE consulter_ateliers IS
     CURSOR c_ateliers IS SELECT * FROM ateliers ORDER BY id_atelier;
     r_atelier c_ateliers%ROWTYPE;
@@ -159,6 +165,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     CLOSE c_ateliers;
   END consulter_ateliers;
 
+  -- Affiche le statut et la position d'attente de chaque inscription d'un etudiant.
   PROCEDURE consulter_statut(p_id_etudiant IN NUMBER) IS
     CURSOR c_statut(p_e inscriptions.id_etudiant%TYPE) IS
       SELECT i.id_inscription, i.statut, a.titre, g.nom_groupe, g.date_atelier
@@ -181,6 +188,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     CLOSE c_statut;
   END consulter_statut;
 
+  -- Enregistre la filiere et le niveau d'un etudiant.
   PROCEDURE modifier_profil(p_id_etudiant IN etudiants.id_etudiant%TYPE, p_filiere IN etudiants.filiere%TYPE,
                             p_niveau IN etudiants.niveau%TYPE) IS
   BEGIN
@@ -198,6 +206,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     WHEN OTHERS THEN ROLLBACK; RAISE;
   END modifier_profil;
 
+  -- Renvoie 1 si la filiere et le niveau sont renseignes, sinon 0.
   FUNCTION f_profil_complet(p_id_etudiant IN NUMBER) RETURN NUMBER IS
     v_ok NUMBER;
   BEGIN
@@ -208,6 +217,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     WHEN NO_DATA_FOUND THEN RETURN 0;
   END f_profil_complet;
 
+  -- Renvoie le nombre de notifications non lues d'un etudiant.
   FUNCTION f_nb_notifications_non_lues(p_id_etudiant IN NUMBER) RETURN NUMBER IS
     v_nb NUMBER;
   BEGIN
@@ -216,6 +226,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     RETURN v_nb;
   END f_nb_notifications_non_lues;
 
+  -- Marque une notification de l'etudiant comme lue.
   PROCEDURE marquer_notification_lue(p_id_etudiant IN NUMBER, p_id_notification IN NUMBER) IS
   BEGIN
     UPDATE notifications SET lue = 'O'
@@ -225,6 +236,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_inscription AS
     WHEN OTHERS THEN ROLLBACK; RAISE;
   END marquer_notification_lue;
 
+  -- Marque toutes les notifications de l'etudiant comme lues.
   PROCEDURE marquer_notifications_lues(p_id_etudiant IN NUMBER) IS
   BEGIN
     UPDATE notifications SET lue = 'O' WHERE id_etudiant = p_id_etudiant AND lue = 'N';

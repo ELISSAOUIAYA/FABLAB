@@ -1,3 +1,4 @@
+-- Renvoie le taux de remplissage global de tous les groupes.
 CREATE OR REPLACE FUNCTION f_taux_remplissage_global RETURN NUMBER IS
 v_inscrits NUMBER;
 v_capacite groupes.capacite%TYPE;
@@ -11,6 +12,7 @@ RETURN ROUND(100 * v_inscrits / NULLIF(v_capacite, 0), 1);
 END f_taux_remplissage_global;
 /
 
+-- Affiche les groupes qui ont encore des places libres.
 CREATE OR REPLACE PROCEDURE p_liste_places_libres IS
 CURSOR c_groupes IS
 SELECT g.id_groupe,

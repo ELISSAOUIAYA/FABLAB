@@ -1,4 +1,4 @@
--- ATTENTION : efface puis recharge toutes les donnees (fictives).
+-- Efface puis recharge les donnees de test (fictives).
 SET DEFINE OFF
 ALTER TRIGGER trg_insc_no_delete DISABLE;
 DELETE FROM notifications;
@@ -19,7 +19,7 @@ DECLARE
   v_titres t_texte := t_texte('Anatomie d''un ordinateur','Démonter et remonter un ordinateur',
     'Installer un système d''exploitation','Diagnostic et maintenance d''un PC',
     'Initiation à l''impression 3D','Architecture et objets connectés','Raspberry PI et systèmes embarqués');
-  -- Nombre de demandes par groupe (3 groupes par atelier)
+
   v_demandes t_ids := t_ids(0,5,4, 0,7,5, 9,8,6, 4,3,2, 8,7,5, 3,2,1, 6,5,4);
   v_etu    t_ids := t_ids();
   v_grp    t_ids := t_ids();
@@ -28,6 +28,8 @@ DECLARE
   v_pos    PLS_INTEGER;
   v_rang   PLS_INTEGER;
   v_statut VARCHAR2(10);
+  
+  -- Annule l'inscription la plus ancienne d'un groupe pour un statut donne.
   PROCEDURE annuler(p_rang_groupe PLS_INTEGER, p_statut VARCHAR2) IS
     v_insc inscriptions.id_inscription%TYPE;
     v_e    inscriptions.id_etudiant%TYPE;
@@ -58,7 +60,7 @@ BEGIN
     END LOOP;
   END LOOP;
   COMMIT;
-  -- Atelier 1, Groupe 1 : Amine, Sara confirmes ; Youssef en attente
+
   FOR i IN 1..3 LOOP
     pkg_inscription.inscrire_etudiant(v_etu(i), v_grp(1), v_statut);
   END LOOP;
@@ -72,13 +74,13 @@ BEGIN
       END LOOP;
     END LOOP;
   END LOOP;
-  -- Desistements (les promotions sont automatiques)
+
   annuler(7, 'CONFIRMEE');
   annuler(7, 'CONFIRMEE');
   annuler(13, 'CONFIRMEE');
   annuler(19, 'CONFIRMEE');
   annuler(5, 'ATTENTE');
-  -- Presences de l'atelier 1 (deja passe)
+
   v_pos := 0;
   FOR r IN (SELECT id_inscription FROM inscriptions
              WHERE statut = 'CONFIRMEE' AND id_groupe IN (v_grp(1), v_grp(2), v_grp(3))

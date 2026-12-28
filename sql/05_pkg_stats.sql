@@ -6,6 +6,7 @@ END pkg_stats;
 /
 CREATE OR REPLACE PACKAGE BODY pkg_stats AS
 
+  -- Enregistre la presence ou l'absence d'un inscrit confirme.
   PROCEDURE pointer_presence(p_id_inscription IN NUMBER, p_present IN VARCHAR2) IS
     v_statut inscriptions.statut%TYPE;
   BEGIN
@@ -30,6 +31,7 @@ CREATE OR REPLACE PACKAGE BODY pkg_stats AS
     WHEN OTHERS THEN ROLLBACK; RAISE;
   END pointer_presence;
 
+  -- Renvoie le taux de presence d'un atelier (NULL sans pointage).
   FUNCTION f_taux_presence(p_id_atelier IN NUMBER) RETURN NUMBER IS
     v_taux NUMBER;
   BEGIN
@@ -39,9 +41,10 @@ CREATE OR REPLACE PACKAGE BODY pkg_stats AS
       JOIN inscriptions i ON i.id_inscription = p.id_inscription
       JOIN groupes g ON g.id_groupe = i.id_groupe
      WHERE g.id_atelier = p_id_atelier AND i.statut = 'CONFIRMEE';
-    RETURN v_taux; -- NULL si aucun pointage
+    RETURN v_taux;
   END f_taux_presence;
 
+  -- Affiche le taux de presence de chaque atelier.
   PROCEDURE afficher_participation IS
     CURSOR c_ateliers IS SELECT id_atelier, titre FROM ateliers ORDER BY id_atelier;
     r_atelier c_ateliers%ROWTYPE;

@@ -1,7 +1,7 @@
 CREATE OR REPLACE PACKAGE pkg_inscription AS
   PROCEDURE inscrire_etudiant(p_id_etudiant IN NUMBER, p_id_groupe IN NUMBER, p_statut OUT VARCHAR2);
   PROCEDURE annuler_inscription(p_id_inscription IN NUMBER, p_id_etudiant IN NUMBER);
-  PROCEDURE promouvoir_attente(p_id_groupe IN NUMBER); -- sans COMMIT
+  PROCEDURE promouvoir_attente(p_id_groupe IN NUMBER);
   FUNCTION f_position_attente(p_id_inscription IN NUMBER) RETURN NUMBER;
   PROCEDURE modifier_profil(p_id_etudiant IN etudiants.id_etudiant%TYPE, p_filiere IN etudiants.filiere%TYPE,
                             p_niveau IN etudiants.niveau%TYPE);
@@ -30,6 +30,9 @@ CREATE OR REPLACE PACKAGE pkg_gestion AS
                               p_prenom IN etudiants.prenom%TYPE, p_email IN etudiants.email%TYPE,
                               p_filiere IN etudiants.filiere%TYPE, p_niveau IN etudiants.niveau%TYPE);
   PROCEDURE supprimer_etudiant(p_id_etudiant IN etudiants.id_etudiant%TYPE);
+  PROCEDURE changer_statut_compte(p_id_etudiant IN etudiants.id_etudiant%TYPE,
+                                  p_statut IN etudiants.statut_compte%TYPE);
+  PROCEDURE annuler_inscription_responsable(p_id_inscription IN NUMBER);
   PROCEDURE afficher_groupes(p_id_atelier IN ateliers.id_atelier%TYPE);
   FUNCTION f_places_disponibles(p_id_groupe IN groupes.id_groupe%TYPE) RETURN NUMBER;
   PROCEDURE afficher_inscrits(p_id_groupe IN groupes.id_groupe%TYPE);
